@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OneSignal Web Push Demo</title>
+
+    <!-- OneSignal Web SDK (v16 page script) -->
+    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Helvetica, Arial, "Apple Color Emoji",
+          "Segoe UI Emoji";
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        max-width: 900px;
+      }
+      code {
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: color-mix(in oklab, CanvasText 10%, Canvas 90%);
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin: 12px 0;
+        align-items: center;
+      }
+      button {
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in oklab, CanvasText 25%, Canvas 75%);
+        background: color-mix(in oklab, CanvasText 6%, Canvas 94%);
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .hint {
+        opacity: 0.85;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      .card {
+        border: 1px solid color-mix(in oklab, CanvasText 18%, Canvas 82%);
+        border-radius: 14px;
+        padding: 16px;
+        margin-top: 14px;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      }
+    </style>
+  </head>
+
+  <body>
+    <h1>OneSignal Web Push Demo</h1>
+
+    <div class="card">
+      <div class="hint">
+        - 這個頁面必須在 <b>HTTPS</b>（或 <b>localhost</b>）下才能訂閱 Web Push。<br />
+        - Service Worker 必須放在站點根目錄：<code class="mono">/OneSignalSDKWorker.js</code> 與
+        <code class="mono">/OneSignalSDKUpdaterWorker.js</code>（此 repo 已提供）。<br />
+        - 你需要把下方程式碼的 <code>YOUR_ONESIGNAL_APP_ID</code> 換成你的 OneSignal App ID。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <button id="btnPrompt" type="button">訂閱推播（彈出權限提示）</button>
+        <button id="btnUnsub" type="button">取消訂閱</button>
+      </div>
+      <div class="hint">
+        狀態：<span id="status" class="mono">初始化中…</span><br />
+        Player / Subscription ID：<span id="subId" class="mono">-</span>
+      </div>
+    </div>
+
+    <script>
+      const $status = document.getElementById("status");
+      const $subId = document.getElementById("subId");
+      const $btnPrompt = document.getElementById("btnPrompt");
+      const $btnUnsub = document.getElementById("btnUnsub");
+
+      function setStatus(text) {
+        $status.textContent = text;
+      }
+
+      async function safeGetSubscriptionId(OneSignal) {
+        try {
+          // v16: OneSignal.User.PushSubscription.id
+          const id = OneSignal?.User?.PushSubscription?.id;
+          if (id) return id;
+        } catch (_) {}
+        try {
+          // fallback (older SDKs)
+          const id = await OneSignal.getUserId?.();
+          if (id) return id;
+        } catch (_) {}
+        return null;
+      }
+
+      async function refreshUi(OneSignal) {
+        const optedIn = !!OneSignal?.User?.PushSubscription?.optedIn;
+        const id = await safeGetSubscriptionId(OneSignal);
+
+        $subId.textContent = id || "-";
+        setStatus(optedIn ? "已訂閱（optedIn=true）" : "未訂閱（optedIn=false）");
+        $btnUnsub.disabled = !optedIn;
+      }
+
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        // IMPORTANT: 替換成你的 OneSignal App ID
+        await OneSignal.init({
+          appId: "YOUR_ONESIGNAL_APP_ID",
+          // 方便本機測試（http://localhost 視為安全來源）
+          allowLocalhostAsSecureOrigin: true,
+          // 顯示 OneSignal 內建訂閱小按鈕（可選）
+          notifyButton: { enable: true },
+        });
+
+        // 初始狀態
+        await refreshUi(OneSignal);
+
+        // 按鈕：彈出權限提示並嘗試訂閱
+        $btnPrompt.addEventListener("click", async () => {
+          try {
+            // v16 推薦：Slidedown 提示
+            if (OneSignal?.Slidedown?.promptPush) {
+              await OneSignal.Slidedown.promptPush();
+            } else if (OneSignal?.Notifications?.requestPermission) {
+              // fallback
+              await OneSignal.Notifications.requestPermission();
+            } else {
+              // 最後 fallback：嘗試 legacy API
+              await OneSignal.showSlidedownPrompt?.();
+            }
+          } finally {
+            await refreshUi(OneSignal);
+          }
+        });
+
+        // 按鈕：取消訂閱（opt-out）
+        $btnUnsub.addEventListener("click", async () => {
+          try {
+            if (OneSignal?.User?.PushSubscription?.optOut) {
+              await OneSignal.User.PushSubscription.optOut();
+            } else {
+              await OneSignal.setSubscription?.(false);
+            }
+          } finally {
+            await refreshUi(OneSignal);
+          }
+        });
+
+        // 若 SDK 支援變更事件就同步 UI
+        try {
+          OneSignal?.User?.PushSubscription?.addEventListener?.("change", async () => {
+            await refreshUi(OneSignal);
+          });
+        } catch (_) {}
+      });
+    </script>
+  </body>
+</html>
